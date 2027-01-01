@@ -1,4 +1,5 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Sugar Pop · 7×7</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 *{box-sizing:border-box;user-select:none;-webkit-tap-highlight-color:transparent}
 body{margin:0;min-height:100dvh;display:grid;place-items:center;background:radial-gradient(ellipse at 10% 12%,#48296a,transparent 58%),radial-gradient(ellipse at 95% 95%,#18415a,transparent 55%),#16132e;color:white;font:600 15px system-ui;touch-action:manipulation}
@@ -444,7 +445,53 @@ function review(on){
  document.body.classList.toggle('review',on);
  for(const id of ['board','tray','gear','look','info']){const el=document.getElementById?.(id);if(el)el.inert=on}
 }
-function start(){review(false);streak=0;serial=erasers=0;removing=false;ids=Array(49).fill(0);palette=theme.color;colors=palettes[palette];peak=turns=backs=0;board=Array(49).fill(0);hand=deal();score=0;sel=0;undo=null;$('msg').textContent='';draw()}
+// Save the current round after every committed move, not just on exit.
+const tg=window.Telegram?.WebApp;
+const cloud=tg?.initData&&tg.isVersionAtLeast?.('6.9')?tg.CloudStorage:null;
+const roundKey='SugarPop.round.v1'+(tg?.initDataUnsafe?.user?.id?'.'+tg.initDataUnsafe.user.id:'');
+const cloudKey='SugarPopRoundV1';
+let savedAt=0;
+function parseRound(raw){
+ try{
+  const v=JSON.parse(raw);
+  const integer=(n,min,max=Number.MAX_SAFE_INTEGER)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
+  const piece=p=>p===null||(p&&integer(p.c,1,6)&&Array.isArray(p.pts)&&p.pts.length>0&&p.pts.length<=9&&p.pts.every(q=>Array.isArray(q)&&q.length===2&&q.every(n=>integer(n,0,6))));
+  const field=r=>Array.isArray(r.board)&&r.board.length===49&&r.board.every(n=>integer(n,0,6))&&Array.isArray(r.ids)&&r.ids.length===49&&r.ids.every(n=>integer(n,0))&&Array.isArray(r.hand)&&r.hand.length===3&&r.hand.every(piece)&&r.hand.some(Boolean)&&integer(r.score,0)&&integer(r.palette,0,palettes.length-1)&&integer(r.streak,0,5)&&integer(r.sel,-1,2);
+  if(!v||v.version!==1||!field(v)||!integer(v.updated,1)||!integer(v.best,0)||!integer(v.peak,v.score)||!integer(v.serial,Math.max(...v.ids))||!integer(v.turns,0,3)||!integer(v.backs,0,1)||!integer(v.erasers,0,1))return null;
+  if(v.undo!==null){try{if(!field(JSON.parse(v.undo)))v.undo=null}catch{v.undo=null}}
+  return v
+ }catch{return null}
+}
+function saveRound(){
+ if(!board||!hand)return;
+ const updated=Math.max(Date.now(),savedAt+1);savedAt=updated;
+ const raw=JSON.stringify({version:1,updated,board,hand,sel,score,palette,ids,streak,serial,peak,turns,backs,erasers,undo,best});
+ try{localStorage.setItem(roundKey,raw)}catch{}
+ if(cloud&&raw.length<=4096)try{cloud.setItem(cloudKey,raw,()=>{})}catch{}
+}
+function restoreRound(v){
+ ({board,hand,sel,score,palette,ids,streak,serial,peak,turns,backs,erasers,undo}=v);
+ best=Math.max(best,v.best,score);savedAt=v.updated;colors=palettes[palette];removing=false;
+ try{localStorage.setItem('jelly7best',String(best));localStorage.setItem(roundKey,JSON.stringify(v))}catch{}
+ review(false);showStreak();checkHand(false,false)
+}
+function initRound(){
+ let local=null;try{local=parseRound(localStorage.getItem(roundKey))}catch{}
+ if(!cloud){if(local)restoreRound(local);else start(false);return}
+ // Wait briefly for Telegram so a stale/new round cannot overwrite saved progress on launch.
+ start(false);
+ const main=document.querySelector('main');if(main)main.inert=true;
+ let done=false;
+ const finish=remote=>{
+  if(done)return;done=true;clearTimeout(wait);
+  const v=remote&&(!local||remote.updated>local.updated)?remote:local;
+  if(main)main.inert=false;
+  if(v)restoreRound(v)
+ };
+ const wait=setTimeout(()=>finish(null),2000);
+ try{cloud.getItem(cloudKey,(error,raw)=>finish(error?null:parseRound(raw)))}catch{finish(null)}
+}
+function start(save=true){review(false);streak=0;serial=erasers=0;removing=false;ids=Array(49).fill(0);palette=theme.color;colors=palettes[palette];peak=turns=backs=0;board=Array(49).fill(0);hand=deal();score=0;sel=0;undo=null;$('msg').textContent='';draw();if(save)saveRound()}
 function paint(a=[]){hideHints();cells.forEach((c,i)=>{let hint=a.includes(i),v=hint?hand[sel].c:board[i];c.className=v?'gem'+(hint?' preview':''):'';c.style.setProperty('--c',colors[v])})}
 function sprite(p){let box=document.createElement('div');box.style.gridTemplateColumns='repeat('+(1+Math.max(...p.pts.map(q=>q[0])))+',max-content)';box.style.gridTemplateRows='repeat('+(1+Math.max(...p.pts.map(q=>q[1])))+',max-content)';box.className='shape';for(let [x,y] of p.pts){let t=document.createElement('i');t.className='gem';t.style.setProperty('--c',colors[p.c]);t.style.gridArea=(y+1)+' / '+(x+1);box.append(t)}return box}
 function highlight(){[...T.children].forEach((el,i)=>el.className=sel===i?'active':'')}
@@ -482,10 +529,10 @@ if(drag)Array.from(drag.g.children).forEach((el,j)=>el.classList.toggle('lit',cl
 }
 B.onpointermove=e=>{if(!drag&&!removing&&e.pointerType==='mouse'){const a=indices(hand[sel],keyAt(e.clientX,e.clientY))||[];previewLines(a)}};
 B.onpointerleave=()=>{if(!drag)hideHints()};
-function checkHand(choose=true){
+function checkHand(choose=true,save=true){
  const direct=hand.findIndex(indicesAnywhere),possible=direct>=0?direct:hand.findIndex(fit)
  if(choose||direct<0||!hand[sel])sel=possible<0?hand.findIndex(Boolean):possible
- draw()
+ draw();if(save)saveRound()
  if(possible<0){if(!M.open)ask(true);return}
  if(direct<0){clearTimeout(timer);$('msg').textContent=tr('Rotate to fit','Поверни фигуру')}
 }
@@ -569,7 +616,7 @@ function ask(over){
  $('inspect').onclick=()=>{M.close();review(true);$('results').focus?.()};
  $('results').onclick=()=>{clearTimeout(timer);start()};
 $('heading').textContent=over?tr('Game over\nNo moves left','Игра закончена\nХодов нет'):tr('Start over?','Начать заново?');$('details').textContent=tr('Score ','Счёт ')+score+tr(' · Best ',' · Рекорд ')+best;$('no').hidden=!!(over&&!(backs&&undo));$('no').textContent=over?(backs&&undo?tr('Undo move','Отменить ход'):tr('View board','Посмотреть поле')):tr('Back','Назад');$('no').onclick=()=>{M.close();review(false);if(over)revert()};M.oncancel=e=>{e.preventDefault();if(!over)M.close()};M.showModal()}
-$('restart').onclick=()=>{if(!drag)ask(!!B.inert)};$('yes').onclick=()=>{M.close();start()};language(lang,false);start()
+$('restart').onclick=()=>{if(!drag)ask(!!B.inert)};$('yes').onclick=()=>{M.close();start()};language(lang,false);initRound()
 function landscape(c,n,w,h){
 c.width=w;c.height=h;const g=c.getContext('2d'),sky=g.createLinearGradient(0,0,0,h);
 const p=[['#20134d','#954cb5','#ff9eae','#9f4b99','#602f80','#361955'],['#211951','#38459c','#55dcd4','#344788','#183469','#112346'],['#e96587','#ffb278','#ffe59e','#dd6174','#a13768','#511c52'],['#063968','#008ab0','#7de0ce','#136d90','#10436c','#14234c'],null,['#53173c','#ff5676','#ffd9ae','#c73865','#82224b','#400f37'],['#126b77','#9be9bb','#fffac2','#68ba8e','#047e74','#145257'],['#993e50','#ffab54','#fff1a7','#cf7323','#9e4225','#53243c'],['#150d3a','#6436b1','#fea0fc','#5f2893','#391568','#1d0b38'],['#0d1038','#165a96','#63fac9','#346fc5','#1f326b','#100d38']][n];
@@ -595,7 +642,7 @@ document.body.dataset.skin=theme.skin;document.body.style.setProperty('--texture
 function persist(){
 try{localStorage.setItem('popStyle2',JSON.stringify(theme));$('notice').textContent=''}catch{$('notice').textContent=tr('Changes apply only to this session.','Изменения действуют только до закрытия страницы.')}
 }
-function refresh(){scenery();persist();draw();customize()}
+function refresh(){scenery();persist();draw();saveRound();customize()}
 $('collection').onclick=()=>{
 $('vault').hidden=!$('vault').hidden;showPrizes()
 };
